@@ -6,70 +6,190 @@ es_batch_init;
 
 %% Set-up variables (e.g. subject IDs and file paths)
 
-stimulus_folder  = '../stimuli';
-analysis_folder = fullfile(pathstem,'TRF');
-analysis_folder_env = fullfile(pathstem,'TRF','env_encoding_figures');
-analysis_folder_ph = fullfile(pathstem,'TRF','ph_encoding_figures');
-fs_new = 64;
+conditions = {'audio', 'visualLow', 'visualHigh'};
+% features = {'env' 'envOnset' 'envComb' 'phS' 'phOnset' 'wordS' 'wordOnset' 'comb'...
+%     'env_sub' 'envOnset_sub' 'envComb_sub' 'phS_sub' 'phOnset_sub' 'wordS_sub' 'wordOnset_sub'}; DW
+features = {'env' 'envOnset' 'envComb' 'phPE' 'phOnset' 'wordPE' 'wordOnset' 'comb'...
+    'env_sub' 'envOnset_sub' 'envComb_sub' 'phPE_sub' 'phOnset_sub' 'wordPE_sub' 'wordOnset_sub'};
+
+stimulus_folder  = '../stimuli_updatedMarch2025';
+
+% fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling'); - DW
+fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling_PE');
+figures_folders = struct();
+for f = features
+    folder_name = [f{1}, '_encoding_figures'];
+    folder_path = fullfile(fig_folder, folder_name);
+    figures_folders.(f{1}) = folder_path;
+    if ~isfolder(folder_path), mkdir(folder_path); end
+end
+model_data_folder = fullfile(fig_folder, 'all_model_files');
+if ~isfolder(model_data_folder), mkdir(model_data_folder); end
 
 % Model hyperparameters
 tmin = -100;
-tmax = 900;
-lambdas = 10.^(-3:6);
+tmax = 1000;
+% lambdas = 10.^(-3:6);
+% lambdas = 10.^(-8:11);
+lambdas = 2.^(-28:2:30);
+fs_new = 64;
 
-%% Compute broadband envelopes for all chapters
+%% Prepare model features for all chapters
+% NSL tools parameters
+loadload;
+paras = [8 8 -2 0];
+fs_spec = inv(paras(1)/1000);
+
 audio_list = dir(fullfile(stimulus_folder,'audio_*.wav'));
-stim = {};
-for a=1:numel(audio_list)-1 % only do chapters 1-6, 7 is used for practice block in experiment
-    % Get audio envelope
+pred_list = dir(fullfile(stimulus_folder,'audio_*GPT.mat'));
+
+% Loop through audio files
+for a=1:numel(audio_list)
+    % Load audio data
     audio_file = audio_list(a).name;
     [x, fs] = audioread(fullfile(stimulus_folder,audio_file));
-    audio_raw{a} = x; % for later plotting
-    env = mTRFenvelope(x,fs,fs_new);
+    x = nt_resample(x,16000,fs); % downsample to 16000 Hz (needed for nst functions)
+    x = unitseq(x); % normalize to zero-mean and unit variance (needed for nst functions)  
+    spec = wav2aud(x,paras); % get spectrogram
     
-    % Normalise data
-    env = zscore(env,0,1);
-    stim{1,a} = env;
-end
+    % Envelope
+    env = sum(spec,2); % sum over spectral channels to compute wideband envelope
+    env = nt_resample(env,fs_new,fs_spec); % downsample to fs of EEG analysis
 
-%% Load predictability data for all chapters
-audio_list = dir(fullfile(stimulus_folder,'audio_*.mat'));
-for a=1:numel(audio_list)
-    % Get surprisal values
-    audio_file = audio_list(a).name;
-    load(fullfile(stimulus_folder,audio_file),'model');
-    x = model.segments.surprisal;
-%     audio_raw{a} = x; % for later plotting
+    % Envelope onsets    
+    envOnset = max(diff(spec,1,1),0); % rectified derivative of spectrogram
+    envOnset = [envOnset; zeros(1,size(envOnset,2))]; % add zero sample (to all frequency channels)
+    envOnset = sum(envOnset,2); % sum over channels
+    envOnset = nt_resample(envOnset,fs_new,fs_spec); % downsample to fs of EEG analysis
     
-    % Normalise data
-    x = zscore(x,0,1);
-    stim{2,a} = x;
+    % Phoneme and word predictability
+    pred_file = pred_list(a).name;
+    % load(fullfile(stimulus_folder,pred_file),'model'); DW
+    load(fullfile(stimulus_folder,pred_file),'model','stim');  % need stim.wordOnsets & stim.segmentOnsets
+
+    % Phoneme PE
+    phPE = model.segments.peSumAbs;
+    
+    % Word PE (sum of segment peSumAbs within each word, written at the word onset)
+    wordPE = zeros(size(model.segments.surprisal,1),1);  % same length as other predictors
+    nWordsThisChapter = numel(stim.orth); 
+    for i = 1:nWordsThisChapter
+        % skip pauses/noise if present
+        if strcmp(stim.phon{i},'<p:>') || strcmp(stim.phon{i},'<usb>'), continue; end
+        segIdx = stim.segmentOnsets{i};   % sample indices of this word's segments (64 Hz)
+        if isempty(segIdx), continue; end
+        % sum absolute phoneme PEs for this word
+        wordPE(stim.wordOnsets(i),1) = nansum(phPE(segIdx));
+    end
+
+    % phS = model.segments.surprisal; DW
+    % wordS = model.words.surprisal; DW
+
+    % Phoneme onsets
+    % phOnset = phS; DW
+    phOnset = phPE;
+    phOnset(phOnset~=0) = 1;
+
+    % Word onsets
+    % wordOnset = wordS; DW
+    wordOnset = wordPE;
+    wordOnset(wordOnset~=0) = 1;
+
+    % Normalise continuous data
+    env = zscore(env,0,1); % normalise by z-scoring
+    envOnset = zscore(envOnset,0,1);
+    % phS = zscore(phS,0,1); DW
+    % wordS = zscore(wordS,0,1); DW
+    phPE = zscore(phPE,0,1);
+    wordPE = zscore(wordPE,0,1);
+
+    % Cut off final value of acoustic features to match length of phS and phE
+    env = env(1:end-1,:);
+    envOnset = envOnset(1:end-1,:);
+
+    s = struct();
+    
+    for iF = 1:numel(features) % have changed cases to PE instead of S - DW
+        f = features{iF};
+        switch f
+            case 'env'
+                s.env = env;
+            case 'envOnset'
+                s.envOnset = envOnset;
+            case 'envComb'
+                s.envComb = [env, envOnset];
+            % case 'phS' - DW
+            %     s.phS = phS;
+            case 'phPE'
+                s.phPE = phPE;
+            case 'phOnset'
+                s.phOnset = phOnset;
+            % case 'wordS' - DW
+            %     s.wordS = wordS;
+            case 'wordPE'
+                s.wordPE = wordPE;
+            case 'wordOnset'
+                s.wordOnset= wordOnset;
+            case 'comb'
+                s.comb = [env,envOnset,phPE,phOnset,wordPE,wordOnset];
+            case 'env_sub'
+                s.env_sub = [envOnset,phPE,phOnset,wordPE,wordOnset];
+            case 'envOnset_sub'
+                s.envOnset_sub = [env,phPE,phOnset,wordPE,wordOnset];
+            case 'envComb_sub'
+                s.envComb_sub = [phPE,phOnset,wordPE,wordOnset];
+            % case 'phS_sub' - DW
+            %     s.phS_sub = [env,envOnset,phOnset,wordS,wordOnset];
+            case 'phPE_sub'
+                s.phPE_sub = [env,envOnset,phOnset,wordPE,wordOnset];
+            case 'phOnset_sub'
+                s.phOnset_sub = [env,envOnset,phPE,wordPE,wordOnset];
+            % case 'wordS_sub'
+            %     s.wordS_sub = [env,envOnset,phS,phOnset,wordOnset];
+            case 'wordPE_sub'
+                s.wordPE_sub = [env,envOnset,phPE,phOnset,wordOnset];
+            case 'wordOnset_sub'
+                s.wordOnset_sub = [env,envOnset,phPE,phOnset,wordPE];
+        end
+    end
+
+    all_stim(a) = s;  % append
+
 end
+% clear env envOnset phS phOnset wordS wordOnset x model COCHBA a1map - DW
+clear env envOnset phPE phOnset wordPE wordOnset x model COCHBA a1map
 
 %% Loop over subjects and chapters
 
-for s=10:numel(SID)
+for s=1:length(included_subjects)
+    tic
+    subj = included_subjects(s);
+    fprintf('Processing subject %d (no. %d out of %d)\n', subj, s, length(included_subjects));
     
-    all_audio_stim_env = [];
-    all_audio_stim_ph = [];
-    all_visualLow_stim_env = [];
-    all_visualLow_stim_ph = [];
-    all_visualHigh_stim_env = [];
-    all_visualHigh_stim_ph = [];
-    all_audio_resp = [];
-    all_visualLow_resp = [];
-    all_visualHigh_resp = [];
+    % Initialise a structure to hold all stim and response data
+    data = struct();
+    
+    % Loop through conditions and features
+    for c = 1:numel(conditions)
+        for iF = 1:numel(features)
+            % Construct the field name dynamically
+            fieldName = ['stim_' conditions{c} '_' features{iF}];           
+            data.(fieldName) = [];
+        end
+        respName = ['resp_' conditions{c}];
+        data.(respName) = [];
+    end
         
-    for b=1:numel(blocksout{s})
+    for b=1:numel(blocksout{subj})
         
-        subject2process = SID{s};
-        blocks2process = blocksout{s};
+        subject2process = SID{subj};
+        blocks2process = blocksout{subj};
         
         %% Prepare response data and stim data
         
         % Load Response Data
-        filename = fullfile(pathstem,subject2process,sprintf('dicafMndspmeeg_%d.mat',b));  
-        D = spm_eeg_load(filename);        
+        filename = fullfile(pathstem,subject2process,sprintf('dicafMndspmeeg_%d.mat',str2double(blocks2process(b))));  
+        D = spm_eeg_load(filename);
         resp = D(:,:); % data is a matrix of N channels x N timepoints
         
         % Get indices of EEG channels
@@ -94,21 +214,17 @@ for s=10:numel(SID)
         
         % Extract stim info from triggers
         chapter = (triggerVals(3)-125)/10; % equation to convert trigger value to chapter number
-        current_stim = stim(:,chapter); % select stim data for current chapter
-        current_stim_env = current_stim{1};
-        current_stim_ph = current_stim{2};
+        current_stim = all_stim(chapter); % select stim data for current chapter
+
         if triggerVals(2) == 95
-            condition = 'Audio';
+            condition = 'audio';
         else
-            condition = 'Visual';
+            condition = 'visual';
         end
         if triggerVals(4) == 125
             MOT_load = 'Low';
         else
             MOT_load = 'High';
-        end
-        if triggerVals(5) == 200
-            continue
         end
 
         % Triggers in seconds
@@ -129,12 +245,20 @@ for s=10:numel(SID)
         
         % Pad stim data with zeros at start to align with EEG trigger values
         % (due to gap between EEG start and speech onset)
-        current_stim_env = [zeros(speechOnset-1,1); current_stim_env(:,1)];
-        current_stim_ph = [zeros(speechOnset-1,1); current_stim_ph];
+        flds = fieldnames(current_stim);
+        for iF = 1:numel(flds)
+            f = flds{iF};
+            current_stim.(f) = [ ...
+                zeros(speechOnset-1, size(current_stim.(f),2)); ...
+                current_stim.(f)];
+        end
         
         %% Epoch data
-        stim_epoch_env = {};
-        stim_epoch_ph = {};
+        % initialise empty cell arrays – one per feature
+        for iF = 1:numel(features)
+            stim_epoch.(features{iF}) = {};
+        end
+
         resp_epoch = {};
         bad_epoch = [];
     
@@ -144,9 +268,11 @@ for s=10:numel(SID)
         % Epoch trials here
         for e=1:length(MOTOnset)
             resp_epoch = [resp_epoch; resp(MOTOnset(e):MOTOnset(e)+epochDur-1,:)];
-            stim_epoch_env = [stim_epoch_env; current_stim_env(MOTOnset(e):MOTOnset(e)+epochDur-1,:)];
-            stim_epoch_ph = [stim_epoch_ph; current_stim_ph(MOTOnset(e):MOTOnset(e)+epochDur-1,:)];
-
+            for k = 1:numel(features)
+                f   = features{k};
+                seg = current_stim.(f)(MOTOnset(e):MOTOnset(e)+epochDur-1,:);
+                stim_epoch.(f){end+1,1} = seg;
+            end
             % Artefact detection for current trial
             thresh = 2;
             prop = .1;
@@ -165,11 +291,11 @@ for s=10:numel(SID)
 
         % Artefact rejection
         if nEpochsAll > 10
-            ind_good = find(~bad_epoch);
+            ind_good = find(~bad_epoch);           
+            for iF = 1:numel(features)
+                stim_epoch.(features{iF}) = stim_epoch.(features{iF})(ind_good);
+            end
             resp_epoch = resp_epoch(ind_good);
-            stim_epoch_env = stim_epoch_env(ind_good);
-            stim_epoch_ph = stim_epoch_ph(ind_good);
-
         end
 
         % How many epochs after artefact rejection
@@ -177,228 +303,221 @@ for s=10:numel(SID)
         fprintf('\nRejecting %d out of %d trials\n\n',nEpochsAll-nEpochsGood,nEpochsAll);
         
         % Gather all epochs by condition, across blocks
-        if strcmp(condition,'Audio') == 1
-            all_audio_stim_env = [all_audio_stim_env; stim_epoch_env];
-            all_audio_stim_ph = [all_audio_stim_ph; stim_epoch_ph];
-            all_audio_resp = [all_audio_resp; resp_epoch];
-
+        % Prepare field names
+        if strcmp(condition,'visual')
+            conditionName = [condition MOT_load];
         else
-            if strcmp(MOT_load,'Low') == 1
-                all_visualLow_stim_env = [all_visualLow_stim_env; stim_epoch_env];
-                all_visualLow_stim_ph = [all_visualLow_stim_ph; stim_epoch_ph];
-                all_visualLow_resp = [all_visualLow_resp; resp_epoch];
-
-            else
-                all_visualHigh_stim_env = [all_visualHigh_stim_env; stim_epoch_env];
-                all_visualHigh_stim_ph = [all_visualHigh_stim_ph; stim_epoch_ph];
-                all_visualHigh_resp = [all_visualHigh_resp; resp_epoch];
-            end
+            conditionName = condition;
         end
+        respName = ['resp_' conditionName];       
+        % Store epochs for block in 'data' structure
+        for iF = 1:numel(features)
+            fieldName = ['stim_' conditionName '_' features{iF}];
+            data.(fieldName) = [data.(fieldName); stim_epoch.(features{iF})];
+        end
+        data.(respName) = [data.(respName); resp_epoch];
+
     end
         
-    %% Compute model across conditions
+    %% Compute model for each condition
     % Run cross-validation for each condition (rather than per block, to
-    % prevent over-fitting) - envelope
-    cv_audio_env = mTRFcrossval(all_audio_stim_env,all_audio_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
-    cv_visualLow_env = mTRFcrossval(all_visualLow_stim_env,all_visualLow_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
-    cv_visualHigh_env = mTRFcrossval(all_visualHigh_stim_env,all_visualHigh_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
+    % prevent over-fitting)
+    
+    responses = strcat('resp_', conditions);
+    
+    cv = struct();
 
-    % Run cross-validation for each condition (rather than per block, to
-    % prevent over-fitting) - phoneme surprisal
-    cv_audio_ph = mTRFcrossval(all_audio_stim_ph,all_audio_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
-    cv_visualLow_ph = mTRFcrossval(all_visualLow_stim_ph,all_visualLow_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
-    cv_visualHigh_ph = mTRFcrossval(all_visualHigh_stim_ph,all_visualHigh_resp,fs_new,1,tmin,tmax,lambdas,'zeropad',0);
+    for f = 1:numel(features)
+        feat = features{f};
+        disp(['Crossval: ' feat]);
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+            stim_field = sprintf('stim_%s_%s', cond, feat);
+            resp_field = responses{c};
+            cv.(cond).(feat) = mTRFcrossval( ...
+                data.(stim_field), data.(resp_field), fs_new, 1, tmin, tmax, lambdas, ...
+                'zeropad', 0 );
+        end
+    end
     
-    % Average over conditions
-    cv_avg_env.r = (cv_audio_env.r+cv_visualLow_env.r+cv_visualHigh_env.r)/3;
-    cv_avg_ph.r = (cv_audio_ph.r+cv_visualLow_ph.r+cv_visualHigh_ph.r)/3;
-    
-    % Find optimal regularization value (after averaging over folds and channels)
-    [rmax_env,idx_env] = max(squeeze(mean(mean(cv_avg_env.r,3),1)));
-    [rmax_ph,idx_ph] = max(squeeze(mean(mean(cv_avg_ph.r,3),1)));
-    
-    % optimal lambda for subject across conditions
-    subj_lambda_env = lambdas(idx_env);
-    subj_lambda_ph = lambdas(idx_ph);
-    
-    % Audio model using participant lambda
-    audio_model_env = mTRFtrain(all_audio_stim_env,all_audio_resp,fs_new,1,tmin,tmax,subj_lambda_env,'zeropad',0);
-    audio_model_ph = mTRFtrain(all_audio_stim_ph,all_audio_resp,fs_new,1,tmin,tmax,subj_lambda_ph,'zeropad',0);
-    
-    % Visual Low model using participant lambda
-    visualLow_model_env = mTRFtrain(all_visualLow_stim_env,all_visualLow_resp,fs_new,1,tmin,tmax,subj_lambda_env,'zeropad',0);
-    visualLow_model_ph = mTRFtrain(all_visualLow_stim_ph,all_visualLow_resp,fs_new,1,tmin,tmax,subj_lambda_ph,'zeropad',0);
-    
-    % Visual High model using participant lambda
-    visualHigh_model_env = mTRFtrain(all_visualHigh_stim_env,all_visualHigh_resp,fs_new,1,tmin,tmax,subj_lambda_env,'zeropad',0);
-    visualHigh_model_ph = mTRFtrain(all_visualHigh_stim_ph,all_visualHigh_resp,fs_new,1,tmin,tmax,subj_lambda_ph,'zeropad',0);
-    
-    %% Plot model accuracies - envelope
-    % Plot audio and envelope
-%     figure(100);
-%     subplot(3,1,1); plot([0:size(audio_raw{chapter},1)-1]/fs,audio_raw{chapter}); xlabel('Time (s)'); title('Original Speech Signal');
-%     subplot(3,1,2); plot([0:size(current_stim,1)-1]/fs_new,current_stim); xlabel('Time (s)'); title('Broadband Envelope');
-%     subplot(3,1,3); plot([0:size(resp,1)-1]/fs_new,resp); xlabel('Time (s)'); title('EEG');
-%     saveas(100,fullfile(analysis_folder,['regressors_' subject2process '_b' blocks2process{b} '_chapter' num2str(chapter) '_' condition '_' MOT_load '.png']));
+    % Truncate crossval datasets to smallest trial size
+    cv_avg = struct();
 
-    % Plot correlation across lambdas for all conditions
-    figure(1100);
-    data2plot = mean(cv_avg_env.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (envelope) across folds across all conditions');
-    grid on;
-    
-    % Plot correlation across lambdas for audio condition
-    figure(1200);
-    data2plot = mean(cv_audio_env.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (envelope) across folds for Audio condition');
-    grid on;
-    
-    % Plot correlation across lambdas for visual low condition
-    figure(1300);
-    data2plot = mean(cv_visualLow_env.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (envelope) across folds for Visual (Low Load) condition');
-    grid on;
-    
-    % Plot correlation across lambdas for visual high condition
-    figure(1400);
-    data2plot = mean(cv_visualHigh_env.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (envelope) across folds for Visual (High Load) condition');
-    grid on;
+    for f = 1:numel(features)
+        feat = features{f};
 
-    %% Plot model accuracies - phoneme surprisal
-    % Plot audio and envelope
-%     figure(100);
-%     subplot(3,1,1); plot([0:size(audio_raw{chapter},1)-1]/fs,audio_raw{chapter}); xlabel('Time (s)'); title('Original Speech Signal');
-%     subplot(3,1,2); plot([0:size(current_stim,1)-1]/fs_new,current_stim); xlabel('Time (s)'); title('Broadband Envelope');
-%     subplot(3,1,3); plot([0:size(resp,1)-1]/fs_new,resp); xlabel('Time (s)'); title('EEG');
-%     saveas(100,fullfile(analysis_folder,['regressors_' subject2process '_b' blocks2process{b} '_chapter' num2str(chapter) '_' condition '_' MOT_load '.png']));
+        % Extract 'r' from each condition dynamically
+        r_data = cell(1, numel(conditions));
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+            r_data{c} = cv.(cond).(feat).r;
+        end
 
-    % Plot correlation across lambdas for all conditions
-    figure(2100);
-    data2plot = mean(cv_avg_ph.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (phoneme surprisal) across folds across all conditions');
-    grid on;
-    
-    % Plot correlation across lambdas for audio condition
-    figure(2200);
-    data2plot = mean(cv_audio_ph.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (phoneme surprisal) across folds for Audio condition');
-    grid on;
-    
-    % Plot correlation across lambdas for visual low condition
-    figure(2300);
-    data2plot = mean(cv_visualLow_ph.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (phoneme surprisal) across folds for Visual (Low Load) condition');
-    grid on;
-    
-    % Plot correlation across lambdas for visual high condition
-    figure(2400);
-    data2plot = mean(cv_visualHigh_ph.r,3); % average over electrodes
-    boxplot(data2plot);
-    set(gca,'xticklabel',lambdas);
-    ylabel('Correlation')
-    xlabel('Lambda');   
-    title('Model accuracy (phoneme surprisal) across folds for Visual (High Load) condition');
-    grid on;
+        % Perform truncation and averaging
+        cv_avg.(feat) = dw_truncate_and_mean(r_data{:});
+    end
+   
+    % Find optimal lambda
+    optimal = struct();
 
-    %% Plot weights - envelope
-    % Plot model weights for audio condition for subject
-    figure(1500);
-    data2plot = squeeze(mean(audio_model_env.w,1));
-    plot(audio_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (envelope) for Audio condition');
-    
-    % Plot model weights for visual low condition for subject
-    figure(1600);
-    data2plot = squeeze(mean(visualLow_model_env.w,1));
-    plot(visualLow_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (envelope) for Visual (Low Load) condition');
-    
-    % Plot model weights for visual high for subject
-    figure(1700);
-    data2plot = squeeze(mean(visualHigh_model_env.w,1));
-    plot(visualHigh_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (envelope) for Visual (High Load) condition');
+    for f = 1:numel(features)
+        feat = features{f};
+        disp(['Finding optimal lambda: ' feat]);
 
-    %% Plot weights - phoneme surprisal
-    % Plot model weights for audio condition for subject
-    figure(2500);
-    data2plot = squeeze(mean(audio_model_ph.w,1));
-    plot(audio_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (phoneme surprisal) for Audio condition');
-    
-    % Plot model weights for visual low condition for subject
-    figure(2600);
-    data2plot = squeeze(mean(visualLow_model_ph.w,1));
-    plot(visualLow_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (phoneme surprisal) for Visual (Low Load) condition');
-    
-    % Plot model weights for visual high for subject
-    figure(2700);
-    data2plot = squeeze(mean(visualHigh_model_ph.w,1));
-    plot(visualHigh_model_env.t,data2plot);
-    xlabel('Lag (ms)');
-    title('Model weights (phoneme surprisal) for Visual (High Load) condition');
+        % Compute mean across folds (dim=3) and channels (dim=1)
+        avg_r = squeeze(mean(mean(cv_avg.(feat),3),1));
 
+        % Find the max correlation and its corresponding index
+        [optimal.(feat).rmax, optimal.(feat).idx] = max(avg_r);
+
+        % Optimal lambda for the current feature
+        optimal.(feat).lambda = lambdas(optimal.(feat).idx);
+    end
+
+    % Train models
+    models = struct();
+
+    model_count = 0;
+    for c = 1:numel(conditions)
+        cond = conditions{c};
+        resp_field = ['resp_' cond];
+
+        for f = 1:numel(features)
+            feat = features{f};
+            model_count = model_count + 1;
+
+            disp(['Training: ' cond ' ' feat ' (model ' num2str(model_count) ' out of ' num2str(numel(conditions)*numel(features)) ')']);
+
+            stim_field = sprintf('stim_%s_%s', cond, feat);
+            lambda     = optimal.(feat).lambda;
+
+            models.(cond).(feat) = mTRFtrain(...
+                data.(stim_field), data.(resp_field), fs_new, 1, tmin, tmax, lambda, 'zeropad', 0);
+        end
+    end
+    
     %% Permutation statistics
 
-    %nullstats = mTRFpermute(stim_epoch,resp_epoch,fs,-1,'permute',tmin,tmax,lambda);
+    perm_null = struct();
 
+    for f = 1:numel(features)
+        feat = features{f};
+        disp(['Permutation: ' feat]);
+        lambda = optimal.(feat).lambda;
+
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+            stim_field = sprintf('stim_%s_%s', cond, feat);
+            resp_field = ['resp_' cond];
+
+            perm_null.(cond).(feat) = mTRFpermute(...
+                data.(stim_field), data.(resp_field), fs_new, 1, 'permute', tmin, tmax, lambda);
+        end
+    end
+    
+    %% Plots
+    % Model accuracies
+     for f = 1:numel(features)
+        feat = features{f};
+        fig_num = 1000*f;
+
+        data2plot = mean(cv_avg.(feat), 3);
+        figure(fig_num);
+        boxplot(data2plot, 'Labels', lambdas);
+        ylabel('Correlation');
+        xlabel('Lambda');
+        title(['Model accuracy (' feat ') across all conditions']);
+        grid on;
+        saveas(fig_num, fullfile(figures_folders.(feat), [feat '_modelAccuracy_' subject2process '_all.png']));
+
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+            fig_num_cond = fig_num + c*100;
+            data2plot_cond = mean(cv.(cond).(feat).r, 3);
+
+            figure(fig_num_cond);
+            boxplot(data2plot_cond, 'Labels', lambdas);
+            ylabel('Correlation');
+            xlabel('Lambda');
+            title(['Model accuracy (' feat ') for ' cond ' condition']);
+            grid on;
+            saveas(fig_num_cond, fullfile(figures_folders.(feat), [feat '_modelAccuracy_' subject2process '_' cond '.png']));
+
+            % Model weights plot
+            fig_num_weights = fig_num_cond + 50;
+            weights = models.(cond).(feat).w;
+            figure(fig_num_weights);
+            if size(weights,1) > 1
+                data_weights = squeeze(rms(weights,1));
+                plot_title = ['RMS of Model weights (' feat ') for ' cond];
+            else
+                data_weights = squeeze(mean(weights,1));
+                plot_title = ['Model weights (' feat ') for ' cond];
+            end
+            plot(models.(cond).(feat).t, data_weights);
+            xlabel('Lag (ms)');
+            title(plot_title);
+            saveas(fig_num_weights, fullfile(figures_folders.(feat), [feat '_modelWeights_' subject2process '_' cond '.png']));
+        end
+    end
+    
+    toc
     %% Save data
+    % Combine model accuracies, weights, and optimal lambdas
+    final_models = struct();
 
-    if ~isfolder(analysis_folder); mkdir(analysis_folder); end
-    if ~isfolder(analysis_folder_env); mkdir(analysis_folder_env); end
-    if ~isfolder(analysis_folder_ph); mkdir(analysis_folder_ph); end
-    save(fullfile(analysis_folder,['allModelData_' subject2process '.mat']), ...
-        'idx_env','idx_ph','rmax_env','rmax_ph','subj_lambda_env','subj_lambda_ph', ...
-        'cv_audio_env','cv_audio_ph','cv_visualLow_env', 'cv_visualLow_ph','cv_visualHigh_env','cv_visualHigh_ph', ...
-        'audio_model_env','audio_model_ph','visualLow_model_env','visualLow_model_ph','visualHigh_model_env','visualHigh_model_ph');
-    saveas(1100,fullfile(analysis_folder_env,['env_modelAccuracy_' subject2process '_all.png']));
-    saveas(1200,fullfile(analysis_folder_env,['env_modelAccuracy_' subject2process '_Audio.png']));
-    saveas(1300,fullfile(analysis_folder_env,['env_modelAccuracy_' subject2process '_VisualLow.png']));
-    saveas(1400,fullfile(analysis_folder_env,['env_modelAccuracy_' subject2process '_VisualHigh.png']));
-    saveas(1500,fullfile(analysis_folder_env,['env_modelWeights_' subject2process '_Audio.png']));
-    saveas(1600,fullfile(analysis_folder_env,['env_modelWeights_' subject2process '_VisualLow.png']));
-    saveas(1700,fullfile(analysis_folder_env,['env_modelWeights_' subject2process '_VisualHigh.png']));
-    saveas(2100,fullfile(analysis_folder_ph,['ph_modelAccuracy_' subject2process '_all.png']));
-    saveas(2200,fullfile(analysis_folder_ph,['ph_modelAccuracy_' subject2process '_Audio.png']));
-    saveas(2300,fullfile(analysis_folder_ph,['ph_modelAccuracy_' subject2process '_VisualLow.png']));
-    saveas(2400,fullfile(analysis_folder_ph,['ph_modelAccuracy_' subject2process '_VisualHigh.png']));
-    saveas(2500,fullfile(analysis_folder_ph,['ph_modelWeights_' subject2process '_Audio.png']));
-    saveas(2600,fullfile(analysis_folder_ph,['ph_modelWeights_' subject2process '_VisualLow.png']));
-    saveas(2700,fullfile(analysis_folder_ph,['ph_modelWeights_' subject2process '_VisualHigh.png']));
+    for f = 1:numel(features)
+        feat = features{f};
+
+        final_models.(feat).accuracies = struct();
+        final_models.(feat).weights = struct();
+
+        % Optimal values
+        final_models.(feat).optimal_lambda = optimal.(feat).lambda;
+        final_models.(feat).optimal_lambda_idx = optimal.(feat).idx;
+        final_models.(feat).optimal_rmax = optimal.(feat).rmax;
+
+        % Loop through conditions
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+
+            % Model accuracies from cross-validation
+            final_models.(feat).accuracies.(cond) = cv.(cond).(feat);
+
+            % Model weights from training
+            final_models.(feat).weights.(cond) = models.(cond).(feat);
+        end
+    end
+
+    final_models.lambdas = lambdas;
+
+    % Store null model accuracies
+    final_models_null = struct();
+    mask = ~endsWith(features, "_sub");
+    filtered_features = features(mask);
+
+    for f = 1:numel(filtered_features)
+        feat = filtered_features{f};
+        final_models_null.(feat) = struct();
+
+        for c = 1:numel(conditions)
+            cond = conditions{c};
+            final_models_null.(feat).(cond) = perm_null.(cond).(feat);
+        end
+    end
+
+    % Rename structure
+    models = final_models;
+    models_null = final_models_null;
+    
+    % Save combined structures
+    save(fullfile(model_data_folder, ['allModelData_' subject2process '.mat']), ...
+         'models', 'models_null');
+ 
+    % close figures
+    figHandles = findall(0, 'Type', 'figure');
+    close(figHandles([figHandles.Number] >= 1000 & [figHandles.Number] <= 16000));
+    
+    clear cv cv_avg optimal models* perm_null stim_epoch resp_epoch resp data
 
 end
