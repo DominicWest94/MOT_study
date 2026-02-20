@@ -7,15 +7,15 @@ es_batch_init;
 %% Set-up variables (e.g. subject IDs and file paths)
 
 conditions = {'audio', 'visualLow', 'visualHigh'};
-% features = {'env' 'envOnset' 'envComb' 'phS' 'phOnset' 'wordS' 'wordOnset' 'comb'...
-%     'env_sub' 'envOnset_sub' 'envComb_sub' 'phS_sub' 'phOnset_sub' 'wordS_sub' 'wordOnset_sub'}; DW
-features = {'env' 'envOnset' 'envComb' 'phPE' 'phOnset' 'wordPE' 'wordOnset' 'comb'...
-    'env_sub' 'envOnset_sub' 'envComb_sub' 'phPE_sub' 'phOnset_sub' 'wordPE_sub' 'wordOnset_sub'};
+features = {'env' 'envOnset' 'envComb' 'phS' 'phOnset' 'wordS' 'wordOnset' 'comb'...
+    'env_sub' 'envOnset_sub' 'envComb_sub' 'phS_sub' 'phOnset_sub' 'wordS_sub' 'wordOnset_sub'};
+% features = {'env' 'envOnset' 'envComb' 'phPE' 'phOnset' 'wordPE' 'wordOnset' 'comb'...
+%     'env_sub' 'envOnset_sub' 'envComb_sub' 'phPE_sub' 'phOnset_sub' 'wordPE_sub' 'wordOnset_sub'};
 
 stimulus_folder  = '../stimuli_updatedMarch2025';
 
-% fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling'); - DW
-fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling_PE');
+fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling');
+% fig_folder = fullfile(pathstem, 'TRF_updatedMarch2025_modelling_PE');
 figures_folders = struct();
 for f = features
     folder_name = [f{1}, '_encoding_figures'];
@@ -64,44 +64,44 @@ for a=1:numel(audio_list)
     
     % Phoneme and word predictability
     pred_file = pred_list(a).name;
-    % load(fullfile(stimulus_folder,pred_file),'model'); DW
-    load(fullfile(stimulus_folder,pred_file),'model','stim');  % need stim.wordOnsets & stim.segmentOnsets
+    load(fullfile(stimulus_folder,pred_file),'model');
+    % load(fullfile(stimulus_folder,pred_file),'model','stim');  % need stim.wordOnsets & stim.segmentOnsets
 
-    % Phoneme PE
-    phPE = model.segments.peSumAbs;
-    
-    % Word PE (sum of segment peSumAbs within each word, written at the word onset)
-    wordPE = zeros(size(model.segments.surprisal,1),1);  % same length as other predictors
-    nWordsThisChapter = numel(stim.orth); 
-    for i = 1:nWordsThisChapter
-        % skip pauses/noise if present
-        if strcmp(stim.phon{i},'<p:>') || strcmp(stim.phon{i},'<usb>'), continue; end
-        segIdx = stim.segmentOnsets{i};   % sample indices of this word's segments (64 Hz)
-        if isempty(segIdx), continue; end
-        % sum absolute phoneme PEs for this word
-        wordPE(stim.wordOnsets(i),1) = nansum(phPE(segIdx));
-    end
+    % % Phoneme PE
+    % phPE = model.segments.peSumAbs;
+    % 
+    % % Word PE (sum of segment peSumAbs within each word, written at the word onset)
+    % wordPE = zeros(size(model.segments.surprisal,1),1);  % same length as other predictors
+    % nWordsThisChapter = numel(stim.orth); 
+    % for i = 1:nWordsThisChapter
+    %     % skip pauses/noise if present
+    %     if strcmp(stim.phon{i},'<p:>') || strcmp(stim.phon{i},'<usb>'), continue; end
+    %     segIdx = stim.segmentOnsets{i};   % sample indices of this word's segments (64 Hz)
+    %     if isempty(segIdx), continue; end
+    %     % sum absolute phoneme PEs for this word
+    %     wordPE(stim.wordOnsets(i),1) = nansum(phPE(segIdx));
+    % end
 
-    % phS = model.segments.surprisal; DW
-    % wordS = model.words.surprisal; DW
+    phS = model.segments.surprisal;
+    wordS = model.words.surprisal;
 
     % Phoneme onsets
-    % phOnset = phS; DW
-    phOnset = phPE;
+    phOnset = phS;
+    % phOnset = phPE;
     phOnset(phOnset~=0) = 1;
 
     % Word onsets
-    % wordOnset = wordS; DW
-    wordOnset = wordPE;
+    wordOnset = wordS;
+    % wordOnset = wordPE;
     wordOnset(wordOnset~=0) = 1;
 
     % Normalise continuous data
     env = zscore(env,0,1); % normalise by z-scoring
     envOnset = zscore(envOnset,0,1);
-    % phS = zscore(phS,0,1); DW
-    % wordS = zscore(wordS,0,1); DW
-    phPE = zscore(phPE,0,1);
-    wordPE = zscore(wordPE,0,1);
+    phS = zscore(phS,0,1);
+    wordS = zscore(wordS,0,1);
+    % phPE = zscore(phPE,0,1);
+    % wordPE = zscore(wordPE,0,1);
 
     % Cut off final value of acoustic features to match length of phS and phE
     env = env(1:end-1,:);
@@ -109,7 +109,7 @@ for a=1:numel(audio_list)
 
     s = struct();
     
-    for iF = 1:numel(features) % have changed cases to PE instead of S - DW
+    for iF = 1:numel(features)
         f = features{iF};
         switch f
             case 'env'
@@ -118,46 +118,46 @@ for a=1:numel(audio_list)
                 s.envOnset = envOnset;
             case 'envComb'
                 s.envComb = [env, envOnset];
-            % case 'phS' - DW
-            %     s.phS = phS;
-            case 'phPE'
-                s.phPE = phPE;
+            case 'phS'
+                s.phS = phS;
+            % case 'phPE'
+            %     s.phPE = phPE;
             case 'phOnset'
                 s.phOnset = phOnset;
-            % case 'wordS' - DW
-            %     s.wordS = wordS;
-            case 'wordPE'
-                s.wordPE = wordPE;
+            case 'wordS'
+                s.wordS = wordS;
+            % case 'wordPE'
+            %     s.wordPE = wordPE;
             case 'wordOnset'
                 s.wordOnset= wordOnset;
             case 'comb'
-                s.comb = [env,envOnset,phPE,phOnset,wordPE,wordOnset];
+                s.comb = [env,envOnset,phS,phOnset,wordS,wordOnset];
             case 'env_sub'
-                s.env_sub = [envOnset,phPE,phOnset,wordPE,wordOnset];
+                s.env_sub = [envOnset,phS,phOnset,wordS,wordOnset];
             case 'envOnset_sub'
-                s.envOnset_sub = [env,phPE,phOnset,wordPE,wordOnset];
+                s.envOnset_sub = [env,phS,phOnset,wordS,wordOnset];
             case 'envComb_sub'
-                s.envComb_sub = [phPE,phOnset,wordPE,wordOnset];
-            % case 'phS_sub' - DW
-            %     s.phS_sub = [env,envOnset,phOnset,wordS,wordOnset];
-            case 'phPE_sub'
-                s.phPE_sub = [env,envOnset,phOnset,wordPE,wordOnset];
+                s.envComb_sub = [phS,phOnset,wordS,wordOnset];
+            case 'phS_sub'
+                s.phS_sub = [env,envOnset,phOnset,wordS,wordOnset];
+            % case 'phPE_sub'
+            %     s.phPE_sub = [env,envOnset,phOnset,wordPE,wordOnset];
             case 'phOnset_sub'
-                s.phOnset_sub = [env,envOnset,phPE,wordPE,wordOnset];
-            % case 'wordS_sub'
-            %     s.wordS_sub = [env,envOnset,phS,phOnset,wordOnset];
-            case 'wordPE_sub'
-                s.wordPE_sub = [env,envOnset,phPE,phOnset,wordOnset];
+                s.phOnset_sub = [env,envOnset,phS,wordS,wordOnset];
+            case 'wordS_sub'
+                s.wordS_sub = [env,envOnset,phS,phOnset,wordOnset];
+            % case 'wordPE_sub'
+            %     s.wordPE_sub = [env,envOnset,phPE,phOnset,wordOnset];
             case 'wordOnset_sub'
-                s.wordOnset_sub = [env,envOnset,phPE,phOnset,wordPE];
+                s.wordOnset_sub = [env,envOnset,phS,phOnset,wordS];
         end
     end
 
-    all_stim(a) = s;  % append
+    all_stim(a) = s; % append
 
 end
-% clear env envOnset phS phOnset wordS wordOnset x model COCHBA a1map - DW
-clear env envOnset phPE phOnset wordPE wordOnset x model COCHBA a1map
+clear env envOnset phS phOnset wordS wordOnset x model COCHBA a1map
+% clear env envOnset phPE phOnset wordPE wordOnset x model COCHBA a1map
 
 %% Loop over subjects and chapters
 

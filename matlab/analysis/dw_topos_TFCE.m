@@ -515,8 +515,8 @@ set(cb, 'FontSize',tickFontSizeD);  % colorbar tick labels
 
 f = figure(410);
 base_png = fullfile(pathstem,TRF_folder,topos_folder,'Topo_grandAverage_speech');
-saveas(410, [base_png '.png']);
-save_png_and_vector(f, base_png, base_png, dpi);
+% saveas(410, [base_png '.png']);
+% save_png_and_vector(f, base_png, base_png, dpi);
 
 %% E)  Alpha power – single-condition topographies  (dB scale)
 alpha_db      = 10 * log10( spectral_mean + eps );        % S × C × 128
